@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PageRef } from "./page-injection";
 import type { RetainCursor, RetainCursorStore } from "./retain-cursor";
@@ -227,8 +227,22 @@ export function fileUsageCursorStore(harness: string): UsageCursorStore {
 
 const CURSOR_SUFFIX = ".retain.json";
 
+/** Where retain cursors live: a durable directory, NOT the temp dir. A cursor lost to a reboot or
+ *  temp cleanup makes the next write-back of EVERY live session a full replace — the whole
+ *  transcript re-sent and re-chunked — so on a machine with many long sessions one reboot queued
+ *  hundreds of full copies. `HINDSIGHT_CURSOR_DIR` overrides; default `~/.hindsight/state/cursors`. */
+export function cursorRoot(): string {
+  return process.env.HINDSIGHT_CURSOR_DIR || join(homedir(), ".hindsight", "state", "cursors");
+}
+
 /** The cursor's own file, deliberately NOT the shared session cache — see fileCursorStore. */
 function cursorFile(harness: string, sessionId: string): string {
+  return join(cursorRoot(), `hindsight-${harness}`, `${sessionId}${CURSOR_SUFFIX}`);
+}
+
+/** Where cursors lived before they moved out of the temp dir: read once as a fallback so sessions
+ *  already in flight across the upgrade keep appending instead of replacing. */
+function legacyCursorFile(harness: string, sessionId: string): string {
   return join(tmpdir(), `hindsight-${harness}`, `${sessionId}${CURSOR_SUFFIX}`);
 }
 
@@ -249,18 +263,25 @@ export function orphanedCursors(
   harness: string,
   opts: { idleMs: number; maxAgeMs: number; now?: number }
 ): OrphanedCursor[] {
-  const dir = join(tmpdir(), `hindsight-${harness}`);
+  // The durable cursor dir first, then the legacy temp dir; a session found in both counts once.
+  const dirs = [join(cursorRoot(), `hindsight-${harness}`), join(tmpdir(), `hindsight-${harness}`)];
   const now = opts.now ?? Date.now();
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((n) => n.endsWith(CURSOR_SUFFIX));
-  } catch {
-    return [];
+  const files: { name: string; file: string }[] = [];
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    try {
+      for (const name of readdirSync(dir).filter((n) => n.endsWith(CURSOR_SUFFIX))) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        files.push({ name, file: join(dir, name) });
+      }
+    } catch {
+      /* no such dir */
+    }
   }
   const out: { mtime: number; found: OrphanedCursor }[] = [];
-  for (const name of names) {
+  for (const { name, file } of files) {
     try {
-      const file = join(dir, name);
       const mtime = statSync(file).mtimeMs;
       if (now - mtime < opts.idleMs || now - mtime > opts.maxAgeMs) continue;
       const cursor = JSON.parse(readFileSync(file, "utf8")) as RetainCursor;
@@ -308,11 +329,14 @@ export function fileCursorStore(harness: string): RetainCursorStore {
 function newFileCursorStore(harness: string): RetainCursorStore {
   return {
     read: (sessionId) => {
-      try {
-        return JSON.parse(readFileSync(cursorFile(harness, sessionId), "utf8")) as RetainCursor;
-      } catch {
-        return undefined;
+      for (const file of [cursorFile(harness, sessionId), legacyCursorFile(harness, sessionId)]) {
+        try {
+          return JSON.parse(readFileSync(file, "utf8")) as RetainCursor;
+        } catch {
+          /* try the next location */
+        }
       }
+      return undefined;
     },
     write: (sessionId, cursor) => {
       try {
