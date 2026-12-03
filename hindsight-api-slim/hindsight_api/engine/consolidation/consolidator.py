@@ -78,6 +78,7 @@ from .prompts import (
     build_consolidation_system_prompt,
 )
 from .triage import TriageResult, fact_sentence, triage_facts, triage_model
+from .triage import yes_cutoff as triage_yes_cutoff
 
 if TYPE_CHECKING:
     # The engine's connection abstraction, which is what every caller passes; the annotations
@@ -2938,6 +2939,7 @@ async def _process_memory_batch(
             [list(r.results) for r in per_fact_recalls],
             decision_model,
             mission=(config.observations_mission or "").strip(),
+            cutoff=triage_yes_cutoff(),
         )
     llm_memories = [m for m in memories if not triage.settled(str(m["id"]))]
 

@@ -73,7 +73,7 @@ def _answer(
     return DecisionResponse.model_validate({"answers": answers, "usage": {"input_tokens": 10}})
 
 
-async def _run(monkeypatch, facts, candidates, answers, *, mission=""):
+async def _run(monkeypatch, facts, candidates, answers, *, mission="", cutoff=0.5):
     replies = iter(answers)
 
     async def fake_ask(model, fact, cands):
@@ -88,6 +88,7 @@ async def _run(monkeypatch, facts, candidates, answers, *, mission=""):
         candidates,
         DecisionModel.from_config(_setup()),
         mission=mission,
+        cutoff=cutoff,
     )
 
 
@@ -124,6 +125,48 @@ async def test_a_restatement_is_attached_only_when_the_match_is_confirmed(monkey
         [_answer("restates", match="o0", covers=True), _answer("restates", match="o0", covers=False)],
     )
     assert result.restates == {str(confirmed["id"]): "obs-1"}
+
+
+def _covers_at(p_yes: float, *, touches: float = 0.0) -> DecisionResponse:
+    return DecisionResponse.model_validate(
+        {
+            "answers": {
+                "relation": {"probabilities": {"restates": 0.9, "new": 0.1}},
+                "match": {"probabilities": {"o0": 0.9, "o9": 0.1}},
+                "covers_o0": {"probabilities": {"yes": p_yes, "no": 1 - p_yes}},
+                "touches_o0": {"probabilities": {"yes": touches, "no": 1 - touches}},
+            },
+            "usage": {"input_tokens": 10},
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_restatement_needs_its_yes_to_reach_the_cutoff(monkeypatch):
+    obs = _Obs("obs-1", "The invoice-api service listens on port 8936.")
+    sure, leaning = _fact("invoice-api accepts traffic on 8936"), _fact("invoice-api is on 8936")
+    result = await _run(monkeypatch, [sure, leaning], [[obs], [obs]], [_covers_at(0.85), _covers_at(0.7)], cutoff=0.8)
+    assert result.restates == {str(sure["id"]): "obs-1"}
+
+
+@pytest.mark.asyncio
+async def test_the_cutoff_never_weakens_the_touches_guard(monkeypatch):
+    """A "touches" yes below the cutoff still sends the fact to the LLM: a false yes there costs
+    one LLM call, a false no would lose an update."""
+    obs = _Obs("obs-1", "The invoice-api service listens on port 8936.")
+    fact = _fact("invoice-api moved to 9000")
+    result = await _run(monkeypatch, [fact], [[obs]], [_covers_at(0.95, touches=0.6)], cutoff=0.8)
+    assert not result.settled(str(fact["id"]))
+
+
+def test_the_cutoff_comes_from_the_server_config(monkeypatch):
+    monkeypatch.setattr(triage, "get_config", lambda: SimpleNamespace(consolidation_decision_yes_cutoff=0.8))
+    assert triage.yes_cutoff() == 0.8
+    monkeypatch.setattr(triage, "get_config", lambda: SimpleNamespace())
+    assert triage.yes_cutoff() == 0.5
+    monkeypatch.setattr(triage, "get_config", lambda: SimpleNamespace(consolidation_decision_yes_cutoff=1.0))
+    with pytest.raises(ValueError):
+        triage.yes_cutoff()
 
 
 @pytest.mark.asyncio

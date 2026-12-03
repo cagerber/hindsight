@@ -1110,6 +1110,7 @@ ENV_CONSOLIDATION_RECALL_BUDGET = "HINDSIGHT_API_CONSOLIDATION_RECALL_BUDGET"
 ENV_CONSOLIDATION_MAX_ATTEMPTS = "HINDSIGHT_API_CONSOLIDATION_MAX_ATTEMPTS"
 ENV_CONSOLIDATION_MAX_OUTAGE_RETRIES = "HINDSIGHT_API_CONSOLIDATION_MAX_OUTAGE_RETRIES"
 ENV_CONSOLIDATION_USE_DECISION_MODEL = "HINDSIGHT_API_CONSOLIDATION_USE_DECISION_MODEL"
+ENV_CONSOLIDATION_DECISION_YES_CUTOFF = "HINDSIGHT_API_CONSOLIDATION_DECISION_YES_CUTOFF"
 ENV_OBSERVATIONS_MISSION = "HINDSIGHT_API_OBSERVATIONS_MISSION"
 ENV_MAX_OBSERVATIONS_PER_SCOPE = "HINDSIGHT_API_MAX_OBSERVATIONS_PER_SCOPE"
 ENV_OBSERVATION_SCOPE_LIMITS = "HINDSIGHT_API_OBSERVATION_SCOPE_LIMITS"
@@ -2255,6 +2256,10 @@ DEFAULT_ENABLE_AUTO_CONSOLIDATION = True  # Auto-consolidation after retain enab
 # When a decision model is set up for consolidation, it settles restatements and chatter before
 # the LLM call; every other fact reaches the LLM, which alone writes observation text.
 DEFAULT_CONSOLIDATION_USE_DECISION_MODEL = True
+# Probability of "yes" at or above which triage takes a yes/no answer as yes. 0.5 is the plain
+# pick (whichever option is likelier). hs-decide-1-flash leans to "yes": on 1,200 BoolQ and
+# SQuAD 2 yes/no items, 0.5 caught only 36% of the true "no"s, and 0.8 balanced both sides.
+DEFAULT_CONSOLIDATION_DECISION_YES_CUTOFF = 0.5
 DEFAULT_ENABLE_OBSERVATION_HISTORY = True  # Observation history tracking enabled by default
 DEFAULT_ENABLE_MENTAL_MODEL_HISTORY = True  # Mental model history tracking enabled by default
 # Floor on how often an *automatic* mental-model refresh may run: a triggered refresh
@@ -4569,6 +4574,8 @@ class HindsightConfig:
     #: asks "is this enough?"). Server-wide, for the System One providers only.
     decision_model_vision: bool = DEFAULT_DECISION_MODEL_VISION
     decision_model_tokenizer: str | None = None
+    #: Server-wide: see DEFAULT_CONSOLIDATION_DECISION_YES_CUTOFF.
+    consolidation_decision_yes_cutoff: float = DEFAULT_CONSOLIDATION_DECISION_YES_CUTOFF
     recall_decision_model_provider: str | None = None
     recall_decision_model_api_key: str | None = None
     recall_decision_model_model: str | None = None
@@ -5909,6 +5916,9 @@ class HindsightConfig:
                 else None
             ),
             decision_model_tokenizer=os.getenv(ENV_DECISION_MODEL_TOKENIZER) or None,
+            consolidation_decision_yes_cutoff=float(
+                os.getenv(ENV_CONSOLIDATION_DECISION_YES_CUTOFF) or DEFAULT_CONSOLIDATION_DECISION_YES_CUTOFF
+            ),
             decision_model_vision=os.getenv(ENV_DECISION_MODEL_VISION, str(DEFAULT_DECISION_MODEL_VISION)).lower()
             == "true",
             # Typed as Any: a splat of str values is otherwise checked against every keyword

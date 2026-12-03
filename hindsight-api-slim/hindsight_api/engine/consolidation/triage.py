@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from ...config import get_config
 from ..decision_model import DecisionEngineFor, DecisionModel, DecisionQuestion, DecisionResponse
 
 if TYPE_CHECKING:
@@ -170,8 +171,22 @@ def _picked(answer: DecisionResponse, question_id: str) -> str | None:
     return picked.choice
 
 
-def _yes(answer: DecisionResponse, question_id: str) -> bool:
-    return _picked(answer, question_id) == "yes"
+def yes_cutoff() -> float:
+    """The server's yes/no cutoff (HINDSIGHT_API_CONSOLIDATION_DECISION_YES_CUTOFF)."""
+    cutoff = float(getattr(get_config(), "consolidation_decision_yes_cutoff", 0.5))
+    if not 0.0 < cutoff < 1.0:
+        raise ValueError(f"HINDSIGHT_API_CONSOLIDATION_DECISION_YES_CUTOFF must be between 0 and 1, not {cutoff}")
+    return cutoff
+
+
+def _yes(answer: DecisionResponse, question_id: str, cutoff: float = 0.5) -> bool:
+    """Yes when P(yes) reaches ``cutoff``; at 0.5 this is the plain pick."""
+    picked = answer.answers.get(question_id)
+    if cutoff == 0.5 or picked is None or not picked.probabilities or "yes" not in picked.probabilities:
+        return _picked(answer, question_id) == "yes"
+    probabilities = picked.probabilities
+    total = float(probabilities["yes"]) + float(probabilities.get("no", 0.0))
+    return total > 0 and float(probabilities["yes"]) / total >= cutoff
 
 
 def stated_after(observation_at: Any, fact_at: Any) -> bool:
@@ -191,13 +206,15 @@ async def triage_facts(
     model: DecisionModel,
     *,
     mission: str,
+    cutoff: float = 0.5,
 ) -> TriageResult:
     """One System One request per fact, in parallel. A failed request leaves its fact to the LLM.
 
     A fact with no existing observation to compare against is not asked about: there is nothing
     it could restate, and whether it is worth keeping is the LLM's call. ``mission``: the bank's
     own observations mission, empty for the built-in one. A bank's mission may want chatter kept
-    (#525), so under it nothing is dropped.
+    (#525), so under it nothing is dropped. ``cutoff``: P(yes) a "covers" answer must reach for a
+    restatement to be attached (see ``yes_cutoff``).
     """
     result = TriageResult()
     started = time.monotonic()
@@ -230,7 +247,10 @@ async def triage_facts(
             result.chatter.add(fact_id)
         elif relation == "restates":
             target = _picked(answer, "match") or "o0"
-            if _yes(answer, f"covers_{target}"):
+            # The cutoff applies here only: a "yes" settles the fact without the LLM, so a model that
+            # leans to "yes" must clear the higher bar. "touches" keeps the plain pick, since its "yes"
+            # sends a fact to the LLM, and a false "yes" there costs one LLM call, not a lost update.
+            if _yes(answer, f"covers_{target}", cutoff):
                 result.restates[fact_id] = str(candidates[int(target[1:])].id)
 
     result.seconds = time.monotonic() - started
