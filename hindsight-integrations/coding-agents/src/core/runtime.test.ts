@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveConfig } from "./config";
 import type { HindsightClient } from "./hindsight";
 import { RuntimeCore } from "./runtime";
+import { cursorRoot } from "./session-cache";
 
 // The replay builds its own client per orphan bank (core/retain-hook.ts); hand it this stub.
 const replayRetain = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => {}));
@@ -657,7 +658,7 @@ describe("RuntimeCore replay of a failed session after a restart (#6559)", () =>
   async function failedThenQuit(retain: (...args: unknown[]) => Promise<void> = down) {
     await start(retain, "orig");
     // Long enough ago that it is no longer a session that might still be running.
-    const cursor = join(tmpdir(), `hindsight-${harness}`, "orig.retain.json");
+    const cursor = join(cursorRoot(), `hindsight-${harness}`, "orig.retain.json");
     const anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
     utimesSync(cursor, anHourAgo, anHourAgo);
   }
