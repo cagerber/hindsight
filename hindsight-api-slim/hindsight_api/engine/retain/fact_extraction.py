@@ -2309,6 +2309,8 @@ async def _extract_facts_from_chunk(
             attachment_loader=attachment_loader,
             vlm_config=vlm_config,
             extraction_prompt=extraction_prompt,
+            context_before=context_before,
+            context_after=context_after,
         )
 
     from . import extraction_cache as _xcache
@@ -2330,6 +2332,8 @@ async def _extract_facts_from_chunk(
         metadata=metadata,
         agent_name=agent_name,
         extraction_prompt=extraction_prompt,
+        context_before=context_before,
+        context_after=context_after,
     )
     provider = getattr(llm_config, "provider", None)
     model = getattr(llm_config, "model", None)
@@ -2376,6 +2380,8 @@ async def _extract_facts_from_chunk_uncached(
     attachment_loader: "AttachmentLoader | None" = None,
     vlm_config: "AnyLLMProvider | None" = None,
     extraction_prompt: ExtractionPrompt | None = None,
+    context_before: str = "",
+    context_after: str = "",
 ) -> tuple[list[dict[str, str]], TokenUsage]:
     """
     Extract facts from a single chunk (internal helper for parallel processing).
